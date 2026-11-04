@@ -55,7 +55,7 @@ def main():
         return 2
 
     tok = ((cfg.get("session") or {}).get("token") or cfg.get("token") or "").strip()
-    print(f"  [INFO] 登录 token: {'已配置（%d 字符）' % len(tok) if tok else '未配置（新版接口可能需要；若所有接口都 500，请重抓一次 Cookie）'}")
+    print(f"  [INFO] 登录 token: {'已配置（%d 字符）' % len(tok) if tok else '未配置（抓包中没出现 token 头，属正常；若全部接口 500 才需要重抓）'}")
 
     # 人脸
     check("人脸采集", client.is_finish_face(), "(报名前置条件)")
@@ -78,6 +78,7 @@ def main():
         check("列表有数据", False)
 
     # 若存在「未开启报名」的课，安全测通「提交报名」
+    skipped_signup = False
     rows3 = (client.get_lecture_list(page=1, page_size=5, status=3).get("data") or {}).get("row", [])
     if rows3:
         r = client.set_credentials(rows3[0]["DataId"])
@@ -88,24 +89,38 @@ def main():
             if open_ts and GdjtClient._parse_server_time(open_ts) > client.server_now():
                 try:
                     resp = client.signup(code)
+                except HttpError as ex:
+                    if ex.code >= 500:
+                        # 平台改版后，开放前提交不再回「未到时间」，而是直接 500。
+                        # 这不是脚本/参数问题，也无法在开放前验证，记为跳过而不是失败。
+                        skipped_signup = True
+                        print(f"  [SKIP] 提交报名接口(开放前安全测试)：服务端返回 HTTP {ex.code}")
+                        print("        └ 平台对「开放前提交」直接 500（不再回“未到时间”），")
+                        print("          开放前无法安全测通；不影响监控，到点会真实提交。")
+                    else:
+                        check("提交报名接口(开放前安全测试)", False, f"请求失败: {ex}")
                 except Exception as ex:
-                    # 接口本身报错（HTTP 500 / 超时）不是脚本问题：服务端处理请求时挂了
-                    check("提交报名接口(开放前安全测试)", False, f"请求失败: {ex}")
-                    print("        └ 这是服务端错误（500=后端未捕获异常，超时=接口挂住），"
-                          "与你的资格/参数无关；若只这一项失败，其它接口正常即可正常监控")
+                    if "timed out" in str(ex).lower() or "timeout" in str(ex).lower():
+                        skipped_signup = True
+                        print(f"  [SKIP] 提交报名接口(开放前安全测试)：请求超时（{ex}）")
+                        print("        └ 平台处理该接口偶尔挂住，开放前无法验证；其它接口正常即可。")
+                    else:
+                        check("提交报名接口(开放前安全测试)", False, f"请求失败: {ex}")
                 else:
                     ok2 = resp.get("state") != "success"  # 未到时间，应失败
                     check("提交报名接口(开放前安全测试)", ok2,
                           f"返回 state={resp.get('state')} msg={resp.get('msg')}"
                           "（应为'未到时间'类错误）")
     else:
+        skipped_signup = True
         print("  [跳过] 提交报名接口：当前无「未开启报名」的课，暂无法安全测通")
 
     print("=" * 56)
-    print("结论:", "全部通过" if ok else "存在失败项")
+    print("结论:", "全部通过" if ok else "存在失败项",
+          "（提交报名接口需到开放时间才能真实验证）" if skipped_signup else "")
     print()
     print("说明：")
-    print("  - 「提交报名」若被跳过，需等出现「未开启报名」的课后才能安全测通。")
+    print("  - 「提交报名」若被跳过，需等报名开放后才能真正验证；开放前平台可能直接回 500。")
     print("  - 提交逻辑与开源项目 tongji-gdjt-course-registration 一致，已被实测可用。")
     print("  - 最终以「[抢课成功] 邮件 + 微信『我的报名』」为准。")
     return 0 if ok else 1

@@ -5,7 +5,7 @@
 
 只调用只读接口和「领取凭证码」这类无害接口，不会真的报名。
 若存在「未开启报名」的课，会额外安全测通「提交报名」接口
-（在开放时间前调用只会返回「未到时间」错误，不会真报名）。
+（在开放时间前调用会被服务端按时间拦下，不会真报名；新版平台可能直接回 500）。
 """
 import json
 import os
@@ -37,10 +37,12 @@ def main():
         d = client.get_lecture_list(page=1, page_size=1, status=0)
     except HttpError as e:
         print(f"  [FAIL] 会话登录态  请求失败: {e}")
-        if e.code >= 500:
-            print("        └ 同济的学员接口对「过期/未登录会话」返回 HTTP 500（空响应），")
-            print("          不是 401。请按 README 第 1 步在手机上重新抓一次 Cookie")
+        if e.code in (401, 403):
+            print("        └ 平台对「过期/未登录会话」返回 HTTP 401。")
+            print("          请按 README 第 1 步在手机上重新抓一次 Cookie")
             print("          （会连同 token 一起更新 config.json）再运行本自检。")
+        elif e.code >= 500:
+            print("        └ 服务端 5xx 一般是平台故障/维护，稍后重试即可。")
         print("=" * 56)
         return 2
     except Exception as e:
@@ -55,7 +57,7 @@ def main():
         return 2
 
     tok = ((cfg.get("session") or {}).get("token") or cfg.get("token") or "").strip()
-    print(f"  [INFO] 登录 token: {'已配置（%d 字符）' % len(tok) if tok else '未配置（抓包中没出现 token 头，属正常；若全部接口 500 才需要重抓）'}")
+    print(f"  [INFO] 登录 token: {'已配置（%d 字符）' % len(tok) if tok else '未配置（当前接口不依赖它，属正常）'}")
 
     # 人脸
     check("人脸采集", client.is_finish_face(), "(报名前置条件)")
@@ -70,7 +72,9 @@ def main():
         check("讲座详情接口", det.get("state") == "success")
 
         sc = client.set_credentials(uid)
-        check("领取凭证码接口", sc.get("state") == "success", "(满员课 code=null 属正常)")
+        _verdict, _code, _msg = monitor.classify_credentials(sc)
+        check("领取凭证码接口", sc.get("state") == "success",
+              f"(状态: {_msg or _verdict}；已满/无资格时没有 code 属正常)")
 
         st = client.get_signin_time(uid)
         check("查询报名状态接口", (st.get("data") or {}).get("state") is not None)
@@ -88,7 +92,7 @@ def main():
             open_ts = (det.get("data") or {}).get("TimeSigningUp")
             if open_ts and GdjtClient._parse_server_time(open_ts) > client.server_now():
                 try:
-                    resp = client.signup(code)
+                    resp = client.signup(code, rows3[0]["DataId"])
                 except HttpError as ex:
                     if ex.code >= 500:
                         # 平台改版后，开放前提交不再回「未到时间」，而是直接 500。

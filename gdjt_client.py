@@ -127,7 +127,13 @@ class GdjtClient:
                     raw = r.read()
                     if r.headers.get("Content-Encoding") == "gzip":
                         raw = gzip.decompress(raw)
-                    return json.loads(raw.decode("utf-8", "replace"))
+                    d = json.loads(raw.decode("utf-8", "replace"))
+                    # 新版接口未登录/会话过期时不一定回 401，而是 200 + state=fail + code
+                    if isinstance(d, dict) and d.get("state") == "fail" and (
+                            d.get("code") in ("nologin", 40001)
+                            or "未登录" in str(d.get("msg") or "")):
+                        raise SessionExpired(f"{d.get('code')}: {d.get('msg')}")
+                    return d
             except urllib.error.HTTPError as e:
                 try:
                     body = e.read()[:500]
@@ -202,10 +208,16 @@ class GdjtClient:
             self._sync_clock(data["time"])
         return d
 
-    def signup(self, code: str) -> dict:
-        """★ 立即报名 ★  前端「立即报名」按钮 -> handleSigningUp -> 本接口"""
+    def signup(self, code: str, data_id: str = "") -> dict:
+        """★ 立即报名 ★  前端「立即报名」按钮 -> handleSigningUp -> 本接口
+
+        新版前端（2026-11）同时提交 code 和 dataId，两者都带上。
+        """
+        form = {"code": code}
+        if data_id:
+            form["dataId"] = data_id
         return self._request("POST", "/api/gj/studentwx/studentapi/SginInLectureHallCredentials",
-                             form={"code": code})
+                             form=form)
 
     def get_signin_time(self, data_id: str) -> dict:
         """查询我的报名/签到状态. data.state: 0未报名 1已报名 -1报名失败"""

@@ -49,15 +49,90 @@ NO_CODE_TTL = 300
 # 单个抢课线程最长连续提交多久；超时后交给下一轮扫描重新起线程。
 GRAB_MAX_SECONDS = 180
 
+# 提交成功后等待服务端确认的最长时间（新版平台是「先排队、后出结果」）。
+# 新版前端：前 9 次每 3 秒查一次 GetSginInTime，之后每 5 秒，最多等 100 秒。
+SIGNUP_CONFIRM_SECONDS = 100
+
+# 凭证码会过期（实测一分钟到几分钟不等）；临近开放这么久时重新领一次，保证提交时仍有效。
+CODE_REFRESH_LEAD_SECONDS = 20
+
+# 报名截止时间 = 上课时间 - 1 小时（新版前端统一按此判断）。
+SIGNUP_DEADLINE_LEAD_SECONDS = 3600
+
+# SetCredentials 新版返回的 data.status 含义（此时顶层 state 恒为 success）
+CRED_STATUS_TEXT = {
+    0: "可报名",
+    1: "仅限研究生（当前为本科）",
+    2: "身份不在可报名范围",
+    3: "不在本场可报名名单内",
+    4: "仅限研究生（当前身份非研究生）",
+    5: "报名已截止",
+    6: "本场不支持线上报名",
+    7: "无报名资格",
+    8: "排队中",
+    9: "已报名",
+    10: "已报满",
+    11: "名额释放中",
+}
+
 # 启动时会话检查遇到服务端 5xx / 网络异常时的重试间隔（可用 config 的 startup_retry_interval 覆盖）。
 STARTUP_RETRY_SECONDS = 60
 
-def looks_like_stale_session(e):
-    """同济的学员接口对「未登录/会话过期」返回 HTTP 500 空响应，而不是 401/JSON 报错。
 
-    因此持续收到 500 时，最该怀疑的是 Cookie 过期——重试再多也恢复不了。
+def looks_like_stale_session(e):
+    """服务端 5xx 且响应体为空：平台内部异常（旧版对过期会话也这么返回）。
+
+    新版平台对过期/未登录会话改回 HTTP 401，由 SessionExpired 单独处理；
+    这里的 5xx 提示只用于「平台故障/维护」场景。
     """
     return isinstance(e, HttpError) and e.code >= 500 and not (e.body or b"").strip()
+
+
+def classify_credentials(sc):
+    """解析 SetCredentials 的返回，得到 (verdict, code, message)。
+
+    verdict:
+      ok          有凭证码，可以报名
+      signed      已经报过名
+      full        已满 / 名额释放中（等余位）
+      queued      排队中（之前提交的请求还在处理）
+      closed      报名已截止
+      ineligible  无报名资格（身份/名单/不支持线上）
+      unknown     结果无法判断（多半是临时错误）
+    """
+    data = sc.get("data") or {}
+    status = data.get("status")
+    code = (data.get("code") or "").strip()
+    msg = str(data.get("message") or sc.get("msg") or "").strip()
+
+    # 旧版后端：没有 status，只能看 code / msg
+    if status is None:
+        if sc.get("state") != "success":
+            if any(k in msg for k in PROBE_TRANSIENT):
+                return "unknown", "", msg
+            if any(k in msg for k in PROBE_FULL):
+                return "full", "", msg
+            return "ineligible", "", msg
+        if code:
+            return "ok", code, msg
+        if any(k in msg for k in PROBE_ALREADY):
+            return "signed", "", msg
+        return "full", "", msg or "未发放凭证码"
+
+    if status == 0:
+        return ("ok", code, msg) if code else ("full", "", msg or "未发放凭证码")
+    if status == 9:
+        return "signed", "", msg or CRED_STATUS_TEXT[9]
+    if status in (8, 11):
+        return "queued", "", msg or CRED_STATUS_TEXT[status]
+    if status == 10:
+        return "full", "", msg or CRED_STATUS_TEXT[10]
+    if status == 5:
+        return "closed", "", msg or CRED_STATUS_TEXT[5]
+    if status in (1, 2, 3, 4, 6, 7):
+        return "ineligible", "", msg or CRED_STATUS_TEXT.get(status, "")
+    # 未知状态：有码就当可报，否则按「暂时不可报」处理
+    return ("ok", code, msg) if code else ("full", "", msg or f"status={status}")
 
 
 # 日志去重：key -> 上次已提示的消息。同一条消息只打一次，内容变了才再打。
@@ -565,22 +640,21 @@ def check_eligibility(client, uid, cache, budget):
     msg = str(sc.get("msg") or "")
     if any(k in msg for k in ("未登录", "登录失效", "登录过期")):
         raise SessionExpired(msg)
-    if any(k in msg for k in PROBE_ALREADY):
+
+    verdict, _code, _msg = classify_credentials(sc)
+    if verdict in ("ok", "signed", "queued"):
         cache[uid] = ("ok", now)
         return "ok", True
-    if sc.get("state") != "success":
-        if any(k in msg for k in PROBE_FULL):
+    if verdict in ("full", "unknown"):
+        # 已满按 no_code 处理（短缓存，放名额后会重新探测）；
+        # unknown 是临时错误，不写缓存，下一轮再试。
+        if verdict == "full":
             cache[uid] = ("no_code", now)
             return "no_code", True
-        if any(k in msg for k in PROBE_TRANSIENT):
-            return "unknown", False
-        cache[uid] = ("no", now)
-        return "no", True
-    if (sc.get("data") or {}).get("code"):
-        cache[uid] = ("ok", now)
-        return "ok", True
-    cache[uid] = ("no_code", now)
-    return "no_code", True
+        return "unknown", False
+    # closed / ineligible：明确没有报名资格，长缓存，别再反复探测
+    cache[uid] = ("no", now)
+    return "no", True
 
 
 def fetch_matching(cfg, client, elig_cache, active):
@@ -672,6 +746,15 @@ def notify_and_grab(cfg, client, lec, log, active):
     except Exception:
         note_once((uid, "ts"), log, f"{disp} 跳过：报名开放时间无法解析（{lec.get('TimeSigningUp')!r}）")
         return
+    # 新版前端统一把「上课前 1 小时」作为报名截止
+    try:
+        start_ts = parse_server_time(lec.get("LectureTimeStart", ""))
+    except Exception:
+        start_ts = None
+    if start_ts and client.server_now() >= start_ts - SIGNUP_DEADLINE_LEAD_SECONDS:
+        note_once((uid, "deadline"), log,
+                  f"{disp} 跳过：报名已截止（上课前 1 小时截止）")
+        return
     lead = cfg.get("grab_prepare_lead_seconds", 180)
     # 不做冷却：只要这门课还可抢（本轮列表里状态 1/3 且有余量），每轮扫描都会重新起线程尝试。
     # 正在抢课（线程还活着）时不重复起线程——那个线程本身就在按很短间隔反复提交。
@@ -707,29 +790,16 @@ def grab_worker(cfg, uid, log, active):
             note_full(uid, title, "已报满（列表数据有延迟）", log)
             return
 
-        sc = client.set_credentials(uid)
-        if sc.get("state") != "success":
-            log.error("%s SetCredentials 失败: %s", title, sc.get("msg", sc))
-            return
-        code = (sc.get("data") or {}).get("code")
-        if not code:
-            note_full(uid, title, "未取得凭证码（已满或无资格）", log)
-            return
-        _noted.pop((uid, "full"), None)   # 拿到凭证码，说明有余位，清掉「已满」提示记录
-
         # 精确等到报名开放时间（服务器时钟）
         open_ts = parse_server_time(data.get("TimeSigningUp") or "")
-        dash_grab(uid, f"⏳ {title} 已领到凭证码，等待开放")
-        while True:
-            remain = open_ts - client.server_now()
-            if remain <= 0:
-                break
-            dash_grab(uid, f"⏳ {title} 等待开放 {remain:.0f}s")
-            if remain > 3:
-                time.sleep(min(1.0, remain - 2.5))
-            else:
-                time.sleep(0.05)
-        log.info("%s 到点，提交报名", title)
+        # 报名截止：上课前 1 小时（与新版前端一致），过了就别再白费力气
+        try:
+            start_ts = parse_server_time(data.get("LectureTimeStart") or "")
+        except Exception:
+            start_ts = None
+        if start_ts and client.server_now() >= start_ts - SIGNUP_DEADLINE_LEAD_SECONDS:
+            note_once((uid, "deadline"), log, f"{title} 跳过：报名已截止（上课前 1 小时截止）")
+            return
 
         class_time = format_class_time(data.get("LectureTimeStart"), data.get("LectureTimeEnd"))
 
@@ -742,6 +812,114 @@ def grab_worker(cfg, uid, log, active):
                            f"【抢课成功】\n课程：{title}\n"
                            f"上课时间：{class_time}（{weekday_cn(wd)}）\n"
                            f"报名时间：{sign_up_time}\n地点：{data.get('Venue')}")
+
+        def poll_signup_result(timeout=SIGNUP_CONFIRM_SECONDS):
+            """提交后等结果：返回 (state, signUpTime)。state 1=成功 -1=未报名 None=超时。
+
+            新版平台是「先排队、后出结果」：前端前 9 次每 3 秒查一次
+            GetSginInTime，之后每 5 秒，最多等 100 秒。照抄这个节奏。
+            """
+            poll_deadline = time.time() + timeout
+            n = 0
+            last = None
+            while time.time() < poll_deadline:
+                d = client.get_signin_time(uid).get("data") or {}
+                last = d.get("state")
+                if last == 1:
+                    return 1, d.get("signUpTime", "")
+                if last == -1 and n >= 1:
+                    return -1, ""
+                n += 1
+                time.sleep(3.0 if n < 9 else 5.0)
+            return last, ""
+
+        def refresh_code(prefix):
+            """重新领凭证码。返回 (code, stop)：stop=True 表示这轮不用再抢了。"""
+            sc2 = client.set_credentials(uid)
+            if sc2.get("state") != "success":
+                log.info("%s %s失败: %s", title, prefix, sc2.get("msg", sc2))
+                return None, True
+            verdict2, code2, msg2 = classify_credentials(sc2)
+            if verdict2 == "ok":
+                return code2, False
+            if verdict2 == "signed":
+                log.info("%s 已报名过（服务端状态：%s）", title, msg2 or "已报名")
+                db.mark_grabbed(uid, raw_title, wd, lv)
+                return None, True
+            if verdict2 in ("closed", "ineligible"):
+                note_once((uid, "noelig"), log,
+                          f"{title} 跳过：{msg2 or '无报名资格'}（本轮扫描不再尝试）")
+                return None, True
+            note_full(uid, title, f"{prefix}失败（{msg2 or '已满'}）", log)
+            return None, True
+
+        # 领凭证码：新版 state 恒为 success，真实结论在 data.status（见 classify_credentials）
+        sc = client.set_credentials(uid)
+        if sc.get("state") != "success":
+            log.error("%s SetCredentials 失败: %s", title, sc.get("msg", sc))
+            return
+        verdict, code, cred_msg = classify_credentials(sc)
+        if verdict == "signed":
+            log.info("%s 已报名过（服务端状态：%s）", title, cred_msg or "已报名")
+            db.mark_grabbed(uid, raw_title, wd, lv)
+            return
+        if verdict == "queued":
+            # 之前提交的请求还在排队：先查结果，别重复提交
+            dash_grab(uid, f"⏳ {title} 排队中，等待报名结果")
+            state, t = poll_signup_result()
+            if state == 1:
+                finish_success(t)
+                return
+            log.info("%s 排队结果未确认（state=%s），重新领码继续", title, state)
+            sc = client.set_credentials(uid)
+            verdict, code, cred_msg = classify_credentials(sc)
+        if verdict in ("closed", "ineligible"):
+            note_once((uid, "noelig"), log,
+                      f"{title} 跳过：{cred_msg or '无报名资格'}（本轮扫描不再尝试）")
+            return
+        if verdict != "ok" or not code:
+            note_full(uid, title, f"未取得凭证码（{cred_msg or '已满'}）", log)
+            return
+        _noted.pop((uid, "full"), None)   # 拿到凭证码，说明有余位，清掉「已满」提示记录
+
+        # 等到「开放前 CODE_REFRESH_LEAD_SECONDS 秒」，再刷新一次凭证码。
+        # 凭证码会过期（实测一分钟到几分钟），太早领的码到点可能已经失效。
+        dash_grab(uid, f"⏳ {title} 已领到凭证码，等待开放")
+        refresh_at = open_ts - CODE_REFRESH_LEAD_SECONDS
+        while True:
+            now = client.server_now()
+            if now >= refresh_at:
+                break
+            remain = refresh_at - now
+            dash_grab(uid, f"⏳ {title} 等待开放 {max(0.0, open_ts - now):.0f}s")
+            if remain > 3:
+                time.sleep(min(1.0, remain - 2.5))
+            else:
+                time.sleep(0.05)
+
+        try:
+            fresh, stop = refresh_code("临近开放刷新凭证码")
+            if stop:
+                return
+            if fresh:
+                code = fresh
+                dash_grab(uid, f"⏳ {title} 凭证码已刷新，等待开放")
+        except SessionExpired:
+            raise
+        except Exception as e:
+            log.info("%s 临近开放刷新凭证码异常（%s），继续用旧码", title, e)
+
+        # 精确等到开放时间
+        while True:
+            remain = open_ts - client.server_now()
+            if remain <= 0:
+                break
+            dash_grab(uid, f"⏳ {title} 等待开放 {remain:.0f}s")
+            if remain > 3:
+                time.sleep(min(1.0, remain - 2.5))
+            else:
+                time.sleep(0.05)
+        log.info("%s 到点，提交报名", title)
 
         # 抢课循环：每隔 grab_retry_interval 秒发一次报名请求，直到抢到 / 没余位 / 终态失败
         interval = float(cfg.get("grab_retry_interval", 0.5))
@@ -764,7 +942,7 @@ def grab_worker(cfg, uid, log, active):
             attempts += 1
             last_msg = ""
             try:
-                r = client.signup(code)
+                r = client.signup(code, uid)
             except SessionExpired:
                 raise
             except Exception as e:
@@ -795,6 +973,12 @@ def grab_worker(cfg, uid, log, active):
                 log.info("%s 提交时已满（第 %d 次），等余位后继续", title, attempts)
                 return
             if any(k in last_msg for k in TERMINAL_KEYWORDS):
+                # 平台对「已报名」的重复提交也会回「已报名」类文案：
+                # 先查一下服务端，确实报上了就别当成失败拉黑。
+                sdata = (client.get_signin_time(uid).get("data") or {})
+                if sdata.get("state") == 1:
+                    finish_success(sdata.get("signUpTime", ""))
+                    return
                 log.info("%s 报名失败(终态): %s", title, last_msg)
                 db.mark_failed(uid, raw_title, wd, lv)
                 return
@@ -806,21 +990,19 @@ def grab_worker(cfg, uid, log, active):
                     finish_success(sdata.get("signUpTime", ""))
                     return
                 if sdata.get("state") == -1:
-                    log.info("%s 服务端确认报名失败", title)
-                    db.mark_failed(uid, raw_title, wd, lv)
+                    # 新版 GetSginInTime 的 -1 只是「当前无法报名/已满」，不代表永久失败，
+                    # 不能拉黑：等有人退课释放名额后还要继续抢。
+                    log.info("%s 服务端返回未报名（可能已满），本轮未抢到，继续监控", title)
                     return
                 if refreshes >= MAX_CODE_REFRESHES:
                     log.warning("抢课进度 %s 连续重新领码 %d 次仍被拒（%s）：不是凭证问题，是服务端真实拒绝"
                                 "（多半是名额缓存未刷新/批次未放号/资格限制），本轮放弃，下一轮再试",
                                 title, refreshes, last_msg)
                     return
-                refreshed = client.set_credentials(uid)
-                new_code = (refreshed.get("data") or {}).get("code")
-                if refreshed.get("state") != "success" or not new_code:
-                    note_full(uid, title,
-                              f"重新领码失败（{refreshed.get('msg', '无凭证码')}）", log)
+                refreshed, stop = refresh_code("重新领码")
+                if stop or not refreshed:
                     return
-                code = new_code
+                code = refreshed
                 refreshes += 1
                 panel(f"凭证码失效，已换新码（第 {refreshes} 次）")
                 # 终端只在面板那行刷新；日志文件留一条记录即可
@@ -837,18 +1019,16 @@ def grab_worker(cfg, uid, log, active):
                         title, attempts, errors)
             return
 
-        for _ in range(20):
-            st = client.get_signin_time(uid)
-            state = (st.get("data") or {}).get("state")
-            if state == 1:
-                finish_success((st.get("data") or {}).get("signUpTime", ""))
-                return
-            if state == -1:
-                log.info("%s 服务端确认失败", title)
-                db.mark_failed(uid, raw_title, wd, lv)
-                return
-            time.sleep(1.0)
-        log.warning("%s 确认超时，请到「我的报名」核对", title)
+        state, sign_up_time = poll_signup_result()
+        if state == 1:
+            finish_success(sign_up_time)
+            return
+        if state == -1:
+            # -1 只表示「当前未报名/已满」，不是永久失败，下一轮扫描还会继续抢
+            log.info("%s 服务端返回未报名（可能已满/被拒），本轮未抢到，继续监控", title)
+            return
+        log.warning("%s 确认超时（已等待 %d 秒），如已报名请到「我的报名」核对；下一轮会再查",
+                    title, SIGNUP_CONFIRM_SECONDS)
     except SessionExpired as e:
         log.error("会话失效，需重新抓 Cookie 更新 config.json: %s", e)
     except Exception as e:
@@ -909,14 +1089,14 @@ def main():
                 warn_banner(log, "启动检查失败（服务端 5xx / 网络异常），将自动重试", [
                     f"异常: {e}",
                     f"每隔 {retry_gap:.0f} 秒重试一次，成功后自动继续监控；Ctrl+C 可退出。",
-                    "若连续 500 超过几分钟，多半是登录 Cookie 过期，程序随后会专门提示。",
+                    "Cookie 过期会返回 HTTP 401 并直接提示重抓，不会走这里；",
+                    "持续 5xx 一般是平台故障/维护，耐心等待即可。",
                 ])
             elif looks_like_stale_session(e) and (attempt in (3, 10) or attempt % 30 == 0):
-                warn_banner(log, "连续 HTTP 500：登录会话多半已过期", [
-                    "同济的学员接口对过期/未登录会话返回 500（空响应），不是 401，程序无法自动识别。",
-                    "请在手机微信里重新打开「高等讲堂」，按 README 第 1 步抓一次 Cookie",
-                    "（抓包脚本会连同新版接口需要的 token 一起写入 config.json），然后重启本程序。",
-                    "停跑较久（ASP 会话超时）后再运行也需要重新抓，否则会一直 500。",
+                warn_banner(log, "服务端连续返回 HTTP 5xx：多半是平台故障/维护", [
+                    "新版平台对过期/未登录会话改回 HTTP 401，Cookie 过期会被单独识别。",
+                    "因此持续 5xx 不是 Cookie 问题，重试即可；如持续很久可稍后再运行。",
+                    "若想确认登录态，可运行: python selftest.py",
                 ])
             else:
                 log.warning("启动检查仍失败（第 %d 次）：%s；%.0f 秒后再试",
@@ -958,10 +1138,10 @@ def main():
             fails += 1
             log.error("本轮异常(继续下一轮): %s （连续失败 %d 轮）", e, fails)
             if fails in (5, 20) and looks_like_stale_session(e):
-                warn_banner(log, "连续 HTTP 500：登录会话多半已过期", [
-                    "同济的学员接口对过期/未登录会话返回 500（空响应），不是 401，程序无法自动识别。",
-                    "请在手机微信里重新打开「高等讲堂」，按 README 第 1 步抓一次 Cookie",
-                    "（抓包脚本会连同新版接口需要的 token 一起写入 config.json），然后重启本程序。",
+                warn_banner(log, "服务端连续返回 HTTP 5xx：多半是平台故障/维护", [
+                    "新版平台对过期/未登录会话改回 HTTP 401，Cookie 过期会被单独识别（程序会直接退出提示）。",
+                    "持续 5xx 不是 Cookie 问题，程序会继续下一轮扫描；",
+                    "如持续很久，可稍后重启，或运行 selftest.py 确认登录态。",
                 ])
             elif fails in (5, 20):
                 warn_banner(log, "连续多轮请求失败，请检查网络", [

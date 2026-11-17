@@ -20,6 +20,15 @@
     "院级": 5
   },
   "grab_prepare_lead_seconds": 180,
+  "terminal_fun": {
+    "enabled": true,
+    "sound": false,
+    "flash": false
+  },
+  "feishu": {
+    "webhook": "飞书群机器人的 Webhook 地址（见 README「通知设置」）",
+    "secret": "若机器人开了签名校验填这里，否则留空"
+  },
   "email": {
     "smtp_server": "smtp.163.com",
     "smtp_port": 465,

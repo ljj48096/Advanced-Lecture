@@ -27,7 +27,7 @@ from datetime import datetime
 
 from gdjt_client import GdjtClient, HttpError, SessionExpired
 import db
-import mailer
+import notify
 
 CONFIG_PATH = "config.json"
 # 提交接口返回「已满」类提示：说明名额已被抢光，按「没有余位」继续监控，
@@ -163,7 +163,9 @@ def note_full(uid, title, reason, log):
 
 
 def bell():
-    """终端响一声，抢课成功时提醒。"""
+    """终端响一声（需 config 里 terminal_fun.sound 打开）。"""
+    if not _FUN["sound"]:
+        return
     try:
         sys.stdout.write("\a")
         sys.stdout.flush()
@@ -171,18 +173,53 @@ def bell():
         pass
 
 
+def flash_times(n=3):
+    """终端整屏反色闪烁（需 terminal_fun.flash；多数现代终端支持）。"""
+    if not (_FUN["flash"] and COLOR_ENABLED):
+        return
+    try:
+        for _ in range(n):
+            sys.stdout.write("\033[?5h")
+            sys.stdout.flush()
+            time.sleep(0.12)
+            sys.stdout.write("\033[?5l")
+            sys.stdout.flush()
+            time.sleep(0.12)
+    except Exception:
+        pass
+
+
+# ANSI Shadow 字体的 SUCCESS（纯 ASCII 宽度 56 列，80 列终端也放得下）
+SUCCESS_ART = (
+    "███████╗██╗   ██╗ ██████╗ ██████╗███████╗███████╗███████╗",
+    "██╔════╝██║   ██║██╔════╝██╔════╝██╔════╝██╔════╝██╔════╝",
+    "███████╗██║   ██║██║     ██║     █████╗  ███████╗███████╗",
+    "╚════██║██║   ██║██║     ██║     ██╔══╝  ╚════██║╚════██║",
+    "███████║╚██████╔╝╚██████╗╚██████╗███████╗███████╗███████║",
+    "╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝╚══════╝╚══════╝╚══════╝",
+)
+
+
 def success_banner(log, title, wd_cn, class_time, sign_up_time, venue):
-    """抢课成功时打一个醒目的横幅，并响一声提示。"""
+    """抢课成功时打一个醒目的横幅（彩色大字 + 关键信息），可选响铃/闪烁。"""
     bell()
-    line = "=" * 56
-    with dash_suspended:
-        log.info(line)
-        log.info("🎉 抢课成功：%s", title)
-        log.info("   上课时间：%s（%s）", class_time, wd_cn)
-        log.info("   报名时间：%s", sign_up_time)
-        log.info("   地点：%s", venue)
-        log.info("   继续监控其他符合条件课程")
-        log.info(line)
+    flash_times()
+    detail = [
+        f"课程：{title}",
+        f"上课时间：{class_time}（{wd_cn}）",
+        f"报名时间：{sign_up_time}",
+        f"地点：{venue}",
+        "继续监控其他符合条件课程",
+    ]
+    style = _STYLE["bold_green"]
+    if _FUN["enabled"] and dash_ok() and _term_width() >= 64:
+        _print_block([""] + list(SUCCESS_ART) + [""] +
+                     [f"  {ln}" for ln in detail] + [""], style)
+    else:
+        _print_block([""] + ["=" * 56, "🎉 抢课成功：" + title] +
+                     [f"   {ln}" for ln in detail] + ["=" * 56, ""], style)
+    # 文件日志留一条记录（控制台已由上面的横幅代替）
+    log.info("🎉 抢课成功：%s | %s | %s | %s", title, class_time, sign_up_time, venue)
 
 
 def log_limit_progress(cfg, log):
@@ -241,6 +278,116 @@ def _term_width():
         return max(20, shutil.get_terminal_size((100, 20)).columns)
     except Exception:
         return 100
+
+
+# ---------- 终端趣味化：图标 / 旋转光标 / 倒计时进度条 / 大字横幅 ----------
+# config 里可关:  "terminal_fun": {"enabled": true, "sound": false, "flash": false}
+# enabled=false 时输出退回纯文本，不影响抢课逻辑；sound/flash 默认关闭（半夜别被吓一跳）。
+_FUN = {"enabled": True, "sound": False, "flash": False}
+
+
+def init_fun(cfg):
+    """读取 config 的 terminal_fun；兼容直接写 true/false 的简写。"""
+    raw = cfg.get("terminal_fun")
+    if isinstance(raw, bool):
+        _FUN["enabled"] = raw
+        return _FUN
+    if isinstance(raw, dict):
+        for k in ("enabled", "sound", "flash"):
+            if k in raw:
+                _FUN[k] = bool(raw[k])
+    return _FUN
+
+
+_ICONS = {"scan": "🔍", "wait": "⏳", "grab": "🎯", "ok": "✅", "warn": "⚠️"}
+
+
+def _tag(kind, text):
+    """给一行文字加状态图标；趣味化关闭时原样返回（不留多余空格）。"""
+    ic = _ICONS.get(kind, "") if _FUN["enabled"] else ""
+    return f"{ic} {text}" if ic else text
+
+
+_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+_spin_i = 0
+
+
+def spin():
+    """下一次旋转光标（每次调用前进一格）。趣味化关闭时返回空串。"""
+    global _spin_i
+    if not _FUN["enabled"]:
+        return ""
+    ch = _SPINNER[_spin_i % len(_SPINNER)]
+    _spin_i += 1
+    return ch
+
+
+def _cjk_console():
+    """CJK 代码页的老式控制台（GBK/Big5 等）可能把 █░ 当双宽渲染：连进度条都能撑破面板行宽。
+
+    现代终端（Windows Terminal / VSCode / iTerm 等）一律按单宽渲染，不受码页影响。
+    """
+    if os.name != "nt":
+        return False
+    if os.environ.get("WT_SESSION") or os.environ.get("TERM_PROGRAM"):
+        return False
+    try:
+        import ctypes
+        return ctypes.windll.kernel32.GetConsoleOutputCP() in (936, 932, 949, 950)
+    except Exception:
+        return False
+
+
+_BAR_FILL, _BAR_EMPTY = ("#", "-") if _cjk_console() else ("█", "░")
+
+
+def bar(frac, width=12):
+    """按比例画进度条。趣味化关闭时返回空串。"""
+    if not _FUN["enabled"]:
+        return ""
+    frac = max(0.0, min(1.0, frac))
+    filled = int(frac * width + 0.5)
+    return _BAR_FILL * filled + _BAR_EMPTY * (width - filled)
+
+
+def fmt_remain(sec):
+    """剩余秒数 -> '02:14' / ' 7s'。"""
+    sec = max(0, int(sec + 0.5))
+    return f"{sec // 60:02d}:{sec % 60:02d}" if sec >= 60 else f"{sec:2d}s"
+
+
+def wait_line(title, remain, total, note=""):
+    """「等待开放」那一行：倒计时 + 进度条 + 旋转光标。"""
+    if not _FUN["enabled"]:
+        tail = f"{title} {note}" if note else title
+        return f"{tail} 等待开放 {max(0.0, remain):.0f}s"
+    frac = 0.0 if total <= 0 else max(0.0, min(1.0, 1.0 - remain / total))
+    tail = f"{_tag('wait', title)}"
+    if note:
+        tail += f" · {note}"
+    return (f"{tail}  {fmt_remain(remain)}  {bar(frac)} "
+            f"{int(frac * 100):3d}%  {spin()}")
+
+
+def scan_panel(status):
+    """面板第一行：沿用原来的统计结构，只在前面加个图标。
+
+    返回 None 表示调用方退回纯文本统计。
+    """
+    if not _FUN["enabled"]:
+        return None
+    return _tag("scan", status)
+
+
+def _print_block(lines, style=""):
+    """直接写 stdout（不走 logging），避免 ASCII 大字被时间戳前缀破坏。"""
+    with dash_suspended:
+        for ln in lines:
+            if COLOR_ENABLED and style:
+                sys.stdout.write(f"{style}{ln}{_RESET}\n")
+            else:
+                sys.stdout.write(ln + "\n")
+        sys.stdout.flush()
 
 
 # ---------- 控制台面板：第一行扫描统计 + 下方「正在抢的课」原地刷新 ----------
@@ -503,14 +650,34 @@ def with_level(name, level):
     return f"[{level}] {name}" if level else name
 
 
-def try_send_email(cfg, log, subject, content):
-    """发送邮件，失败只记日志不抛异常。返回是否成功。"""
+def notify_success(cfg, log, title, class_time, sign_up_time, venue):
+    """抢课成功后发通知：飞书优先、邮件兜底；都发不出去时用横幅醒目提示。
+
+    SMTP 在公司/校园网络里常被网关拦掉（连接能建立但收不到服务器问候），
+    飞书 webhook 走 443，通常不受影响。通知失败不影响抢课结果本身。
+    """
+    body = (f"课程：{title}\n"
+            f"上课时间：{class_time}\n"
+            f"报名时间：{sign_up_time}\n"
+            f"地点：{venue}")
     try:
-        mailer.send_email(cfg["email"], subject, content)
-        return True
+        res = notify.send_all(cfg, f"[抢课成功] {title}", body, log)
     except Exception as e:
-        log.error("邮件发送失败: %s", e)
-        return False
+        log.error("通知异常: %s", e)
+        res = {"tried": True, "ok": False}
+
+    if not res["tried"]:
+        note_once(("notify", title), log,
+                  f"抢课成功但未配置通知渠道（config.json 的 feishu / email），"
+                  f"结果请到微信「我的报名」核对")
+    elif not res["ok"]:
+        warn_banner(log, "抢课已成功，但通知没有发出去", [
+            f"课程：{title}",
+            "飞书与邮件两个通道都失败了（上面有具体原因）。",
+            "常见原因：公司/校园网关拦截 SMTP、飞书 webhook 或关键词配置不对。",
+            "抢课本身已成功并已入库，请到微信「我的报名」核对。",
+            "自检通知通道：python notify.py",
+        ])
 
 
 DEFAULT_JITTER = (1, 3)   # config 未配置 poll_jitter 时的默认抖动范围（秒）
@@ -552,11 +719,11 @@ def jitter_text(cfg):
 
 def spin_sleep(seconds, status=""):
     """睡眠 seconds 秒，期间在面板第一行末尾显示转圈动画，表示程序仍在运行。"""
-    frames = "|/-\\"
+    frames = _SPINNER if _FUN["enabled"] else "|/-\\"
     end = time.time() + seconds
     i = 0
     while time.time() < end:
-        dash_status(f"{status} {frames[i % 4]}" if status else frames[i % 4])
+        dash_status(f"{status} {frames[i % len(frames)]}" if status else frames[i % len(frames)])
         time.sleep(0.2)
         i += 1
 
@@ -565,7 +732,7 @@ def warn_banner(log, title, lines):
     """打印醒目的多行警告横幅。"""
     with dash_suspended:
         log.warning("!" * 60)
-        log.warning("!! %s", title)
+        log.warning("!! %s", _tag("warn", title))
         for ln in lines:
             log.warning("!! %s", ln)
         log.warning("!" * 60)
@@ -763,7 +930,7 @@ def notify_and_grab(cfg, client, lec, log, active):
         note_grab_start(uid, log,
                         f"抢课进度 开始抢课：{disp}（剩余 {remain} 个名额，每 "
                         f"{cfg.get('grab_retry_interval', 0.5)}s 提交一次）")
-        dash_grab(uid, f"🎯 {disp} 启动抢课（剩余 {remain} 个名额）")
+        dash_grab(uid, _tag("grab", f"{disp} 启动抢课 · 剩余 {remain} 个名额"))
         t = threading.Thread(target=grab_worker,
                              args=(cfg, uid, log, active), daemon=True)
         t.start()
@@ -804,14 +971,12 @@ def grab_worker(cfg, uid, log, active):
         class_time = format_class_time(data.get("LectureTimeStart"), data.get("LectureTimeEnd"))
 
         def finish_success(sign_up_time=""):
-            """报名成功后的收尾：落库、横幅、发邮件。"""
+            """报名成功后的收尾：落库、横幅、发通知（飞书优先，邮件兜底）。"""
             db.mark_grabbed(uid, raw_title, wd, lv)
             success_banner(log, title, weekday_cn(wd), class_time, sign_up_time, data.get("Venue"))
             log_limit_progress(cfg, log)
-            try_send_email(cfg, log, f"[抢课成功] {title}",
-                           f"【抢课成功】\n课程：{title}\n"
-                           f"上课时间：{class_time}（{weekday_cn(wd)}）\n"
-                           f"报名时间：{sign_up_time}\n地点：{data.get('Venue')}")
+            notify_success(cfg, log, title, f"{class_time}（{weekday_cn(wd)}）",
+                           sign_up_time, data.get("Venue"))
 
         def poll_signup_result(timeout=SIGNUP_CONFIRM_SECONDS):
             """提交后等结果：返回 (state, signUpTime)。state 1=成功 -1=未报名 None=超时。
@@ -865,7 +1030,7 @@ def grab_worker(cfg, uid, log, active):
             return
         if verdict == "queued":
             # 之前提交的请求还在排队：先查结果，别重复提交
-            dash_grab(uid, f"⏳ {title} 排队中，等待报名结果")
+            dash_grab(uid, f"{_tag('wait', f'{title} 排队中，等待报名结果')}  {spin()}")
             state, t = poll_signup_result()
             if state == 1:
                 finish_success(t)
@@ -884,14 +1049,16 @@ def grab_worker(cfg, uid, log, active):
 
         # 等到「开放前 CODE_REFRESH_LEAD_SECONDS 秒」，再刷新一次凭证码。
         # 凭证码会过期（实测一分钟到几分钟），太早领的码到点可能已经失效。
-        dash_grab(uid, f"⏳ {title} 已领到凭证码，等待开放")
+        dash_grab(uid, f"{_tag('wait', f'{title} 已领到凭证码')}  {spin()}")
         refresh_at = open_ts - CODE_REFRESH_LEAD_SECONDS
+        wait_start = client.server_now()
+        wait_total = max(1.0, open_ts - wait_start)   # 进度条分母：从此刻到开放
         while True:
             now = client.server_now()
             if now >= refresh_at:
                 break
             remain = refresh_at - now
-            dash_grab(uid, f"⏳ {title} 等待开放 {max(0.0, open_ts - now):.0f}s")
+            dash_grab(uid, wait_line(title, open_ts - now, wait_total))
             if remain > 3:
                 time.sleep(min(1.0, remain - 2.5))
             else:
@@ -903,7 +1070,7 @@ def grab_worker(cfg, uid, log, active):
                 return
             if fresh:
                 code = fresh
-                dash_grab(uid, f"⏳ {title} 凭证码已刷新，等待开放")
+                dash_grab(uid, f"{_tag('wait', f'{title} 凭证码已刷新')}  {spin()}")
         except SessionExpired:
             raise
         except Exception as e:
@@ -914,7 +1081,7 @@ def grab_worker(cfg, uid, log, active):
             remain = open_ts - client.server_now()
             if remain <= 0:
                 break
-            dash_grab(uid, f"⏳ {title} 等待开放 {remain:.0f}s")
+            dash_grab(uid, wait_line(title, remain, wait_total))
             if remain > 3:
                 time.sleep(min(1.0, remain - 2.5))
             else:
@@ -933,9 +1100,16 @@ def grab_worker(cfg, uid, log, active):
 
         def panel(note="", n=None):
             """只更新面板里这门课的那一行，不新增日志行。"""
-            msg = f"🎯 {title} 已提交 {attempts if n is None else n} 次"
-            if note:
-                msg += f" · {_fit(note, 36)}"
+            k = attempts if n is None else n
+            if _FUN["enabled"]:
+                msg = f"{_tag('grab', title)} 第 {k} 次冲锋"
+                if note:
+                    msg += f" · {_fit(note, 28)}"
+                msg += f"  {spin()}"
+            else:
+                msg = f"{title} 已提交 {k} 次"
+                if note:
+                    msg += f" · {_fit(note, 36)}"
             dash_grab(uid, msg)
 
         while time.time() < deadline:
@@ -1041,6 +1215,7 @@ def grab_worker(cfg, uid, log, active):
 def main():
     relax_console_encoding()
     cfg = load_config()
+    init_fun(cfg)                       # 终端趣味化开关（config.terminal_fun）
     log = setup_logging(cfg.get("log_path", "./monitor.log"))
     db.init_db()
     os.environ["GDJT_CLIENT_AUTH"] = cfg.get("authorization", "")
@@ -1112,6 +1287,7 @@ def main():
     elig_cache = {}
     poll = cfg.get("poll_interval", 5)
     status = ""
+    panel_status = ""
     fails = 0
     while True:
         try:
@@ -1124,7 +1300,8 @@ def main():
                       f"已过滤={filtered_cond + filtered_elig}"
                       f"(条件{filtered_cond}/无资格{filtered_elig})")
             log.info("%s", status)   # 写日志文件（控制台被过滤掉）
-            dash_status(status)      # 控制台面板第一行，原地刷新
+            panel_status = scan_panel(status) or status
+            dash_status(panel_status)   # 控制台面板第一行，原地刷新
             # 只要本轮列表里还有可抢的课，就都为它们发一次抢课请求（无冷却）。
             # 抢课线程内部按 grab_retry_interval（默认 0.5s）连续提交，直到没余位。
             for lec in lectures:
@@ -1153,4 +1330,4 @@ def main():
                 ])
         # 扫描间隔保持不变（poll_interval + 可选抖动）；
         # 「每 grab_retry_interval 秒发一次抢课请求」由抢课线程负责，与扫描频率无关。
-        spin_sleep(poll + random_jitter(cfg), status)
+        spin_sleep(poll + random_jitter(cfg), panel_status or status)

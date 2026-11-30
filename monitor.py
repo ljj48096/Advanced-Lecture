@@ -200,6 +200,71 @@ SUCCESS_ART = (
 )
 
 
+# 启动开场图：40 列 × 20 行盲文点阵（Braille 字符按单宽渲染，80 列终端放得下）。
+# 原样保留空格与换行，不要自动折行或 strip。
+SPLASH_ART = (
+    "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣝⡻⢿⣿⣿⣿⣿⣿⣿⣿⣿",
+    "⣿⣿⣿⡿⠿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣦⠙⢿⣿⣿⣿⣿⣿⣿",
+    "⣿⣿⣿⣿⠀⢸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣄⠙⢿⣿⣿⣿⣿",
+    "⣿⣿⠟⠋⢠⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣆⠀⠻⣿⣿⣿",
+    "⡿⠁⠀⠀⠀⠈⠻⣿⣿⣿⣿⣿⣿⣿⣿⠟⠛⣿⣿⣿⣿⣿⣿⣿⣿⣿⠛⠛⢻⣿⣿⣿⣿⣿⣿⡄⠀⠘⣿⣿",
+    "⡇⠀⢠⣾⣿⣿⣶⣿⣄⠹⣿⣿⣿⣿⣿⣷⣶⠌⠛⣋⣭⣅⢀⣩⣿⣿⣿⣶⡦⢙⣋⠉⣩⣿⠟⣁⠀⠀⢹⣿",
+    "⣿⠀⠈⣿⣿⣿⣿⣿⠟⣠⣶⣶⡆⣤⣿⡿⠋⣴⣿⣿⣿⡇⣾⣿⣿⣿⠟⠁⣴⣿⡟⣸⣿⠃⣼⢟⡀⠀⣼⣿",
+    "⣿⠀⠀⣿⣿⣿⠟⠁⣾⣿⣿⡿⣸⣿⡿⠁⠀⣿⣿⣿⡿⢸⣿⣿⣿⠏⠀⢸⣿⣿⢃⣿⣿⠈⠁⣾⣿⠀⣿⣿",
+    "⣿⠀⠀⣿⣿⠁⣠⣤⡈⢿⣿⡇⣿⡿⠁⣤⡀⠘⢿⣿⠇⣿⣿⣿⠇⠀⣄⡈⠻⠟⢘⣿⡿⠀⠀⢹⣿⢀⣿⣿",
+    "⣿⠀⠀⣿⡇⠀⣿⣿⣷⣦⡤⣰⣿⠃⠀⣿⣿⣶⣶⡄⣰⣿⣿⠏⠀⣸⣿⣿⣶⢆⣾⣿⣧⠀⠀⠀⢿⣾⣿⣿",
+    "⣿⠀⢰⣿⠀⠀⣿⣿⣿⣿⢃⣿⣿⠀⠀⣿⣿⣿⣿⠇⣿⣿⡿⠀⠀⣿⣿⣿⣿⢸⣿⣿⣿⠀⢸⡀⠸⣿⣿⣿",
+    "⡇⠀⣾⣿⡆⠀⠹⣿⣿⡟⣼⣿⣿⣇⠀⠈⢿⣿⡿⢰⣿⣿⡇⠀⠀⢻⣿⣿⡇⣾⣿⣿⣿⠀⢸⡇⠀⢻⣿⣿",
+    "⡇⠀⠹⣿⣿⣄⠀⠈⠛⠡⣿⣿⣿⣿⣆⠀⠀⠉⠃⠸⣿⣿⣷⠀⠀⠀⢉⡉⢀⣠⣤⣌⢿⠀⢸⡇⠀⢸⣿⣿",
+    "⣷⡀⠀⠙⠿⠿⠛⠂⠀⠰⣶⣦⡈⣿⣿⡆⠀⣷⢀⣄⡈⠛⣿⣦⠀⠰⣿⡇⣾⣿⣿⣿⡄⠀⣼⠇⢀⣿⣿⣿",
+    "⣿⣷⣄⠀⠀⠸⣿⣿⢠⣶⣿⣿⡇⠉⣉⠁⠀⠉⣸⣿⣿⡆⢸⣿⣧⠀⠈⢠⣿⣿⣿⣿⠃⣰⠏⠀⣼⣿⣿⣿",
+    "⣿⣿⣿⣦⡀⠀⠀⠁⠸⣿⣿⠏⣠⡄⢹⣿⣦⢠⣿⣿⣿⣿⡀⠛⣡⣴⡇⣼⣿⣿⡿⠃⠀⠁⣠⣾⣿⣿⣿⣿",
+    "⣿⣿⣿⣿⣿⣆⠀⠀⠀⠀⠀⠰⠿⣷⠀⠿⠇⢼⣿⣿⣿⠟⣠⠘⢿⣿⠃⠛⠛⠁⠀⠀⣠⣾⣿⣿⣿⣿⣿⣿",
+    "⣿⣿⣿⣿⣿⣿⣠⣦⣄⡀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠁⠀⠈⠁⠀⠀⠀⠀⠀⠀⣀⣴⣾⣿⣿⣿⣿⣿⣿⣿⣿",
+    "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣶⣤⣤⣤⠀⣀⣀⣀⣀⣀⣀⣀⣀⡄⢠⣴⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+    "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣴⣿⣿⣿⣿⣿⣿⣿⣿⣷⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+)
+
+
+def _splash_supported():
+    """打印前的检测：当前 stdout 的编码能表示这些字符、且终端宽度够（不确定时按够算）。"""
+    text = "\n".join(SPLASH_ART)
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        text.encode(enc)
+    except (UnicodeEncodeError, LookupError):
+        return False
+    try:
+        if sys.stdout.isatty():
+            w = _term_width()
+            if w and w < max(len(ln) for ln in SPLASH_ART):
+                return False
+    except Exception:
+        pass
+    return True
+
+
+def splash():
+    """每次启动输出开场图：先检测，再另起一行原样打印。写不出来时静默跳过，不影响主流程。"""
+    block = "\n" + "\n".join(SPLASH_ART) + "\n\n"
+    try:
+        if _splash_supported():
+            sys.stdout.write(block)
+            sys.stdout.flush()
+            return True
+        if not sys.stdout.isatty():
+            # 重定向到文件/管道时编码常是 GBK，写不出盲文点阵：直接补 UTF-8 字节，保留图形
+            buf = getattr(sys.stdout, "buffer", None)
+            if buf is not None:
+                sys.stdout.flush()
+                buf.write(block.encode("utf-8"))
+                buf.flush()
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def success_banner(log, title, wd_cn, class_time, sign_up_time, venue):
     """抢课成功时打一个醒目的横幅（彩色大字 + 关键信息），可选响铃/闪烁。"""
     bell()
@@ -1213,6 +1278,7 @@ def grab_worker(cfg, uid, log, active):
 
 
 def main():
+    splash()                            # 启动开场图（每次启动都输出）
     relax_console_encoding()
     cfg = load_config()
     init_fun(cfg)                       # 终端趣味化开关（config.terminal_fun）

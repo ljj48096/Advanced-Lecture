@@ -5,8 +5,18 @@ captured_cookie.json
 # ===== 运行生成 =====
 course_status.db
 monitor.log
+webui_state.json
+webui_monitor.out
+webui_test.log
 __pycache__/
 *.pyc
+
+# ===== 控制台调试产物 =====
+shots/
+.chrome-tmp/
+.tmpcheck/
+dom.html
+chrome.log
 
 # ===== 其他 =====
 .claude/

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="description" content="同济高等讲堂讲座监控与自动抢课的本地控制台">
+  <title>高等讲堂控制台</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/shell.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/overlays.css">
+  <link rel="stylesheet" href="css/views.css">
+  <link rel="stylesheet" href="css/views-pages.css">
+  <link rel="stylesheet" href="css/views-extra.css">
+</head>
+<body>
+  <a class="skip-link" href="#view">跳到主要内容</a>
+  <div class="app" id="app" data-boot="loading">
+    <aside class="sidebar" id="sidebar" aria-label="主导航"></aside>
+    <div class="main">
+      <header class="topbar" id="topbar"></header>
+      <div class="content-wrap">
+        <div class="offline-banner" id="offline-banner" hidden role="status"></div>
+        <div class="stale-banner" id="stale-banner" hidden role="status"></div>
+        <main class="content" id="view" tabindex="-1">
+          <div class="boot">
+            <div class="boot-mark" aria-hidden="true"></div>
+            <p class="boot-title">高等讲堂</p>
+            <p class="boot-text">正在连接本地控制台…</p>
+          </div>
+        </main>
+      </div>
+      <nav class="tabbar" id="tabbar" aria-label="标签页"></nav>
+    </div>
+  </div>
+  <div class="layer-root" id="layer-root"></div>
+  <div class="sr-only" id="live-region" aria-live="polite" aria-atomic="true"></div>
+  <noscript>
+    <div class="noscript">这个控制台需要 JavaScript 才能运行。请允许本页运行脚本后刷新。</div>
+  </noscript>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

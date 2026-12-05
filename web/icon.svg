@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" role="img" aria-label="高等讲堂控制台">
+  <rect width="180" height="180" rx="40" fill="#007AFF"/>
+  <g fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M38 140V80l52-30 52 30v60"/>
+    <path d="M62 140V96a28 28 0 0 1 56 0v44"/>
+    <path d="M34 140h112"/>
+    <path d="M90 50v18"/>
+  </g>
+</svg>
